@@ -1,0 +1,665 @@
+From c85909fcb4494edb3a9e2786346fa5b6a6fa86f2 Mon Sep 17 00:00:00 2001
+From: MK <mike@superexp.ai>
+Date: Sat, 27 Jun 2026 13:06:24 -0400
+Subject: [PATCH 1/6] [RISCV] Add XSMTVDotII pack/unpack ops
+ (vpack/vupack/vnpack4)
+
+Add SpacemiT IME-II pack staging instructions to the RISC-V MC layer:
+feature FeatureVendorXSMTVDotII (requires XSMTVDot), SMTVPack format, and the
+three defs with encodings verified against SpacemiT gas (MATCH/MASK
+0x6600002B/0x6600402B/0x4200002B, mask 0xFE00407F). Adds MC test.
+
+powered by Claude
+Co-Authored-By: MK <mike@superexp.ai>
+Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>
+---
+ llvm/lib/Target/RISCV/RISCVFeatures.td        |  9 ++++++++
+ .../RISCV/RISCVInstrFormatsSpacemitV.td       | 23 +++++++++++++++++++
+ .../Target/RISCV/RISCVInstrInfoXSpacemiT.td   | 10 ++++++++
+ llvm/test/MC/RISCV/xsmtvdotii-valid.s         | 16 +++++++++++++
+ 4 files changed, 58 insertions(+)
+ create mode 100644 llvm/test/MC/RISCV/xsmtvdotii-valid.s
+
+diff --git a/llvm/lib/Target/RISCV/RISCVFeatures.td b/llvm/lib/Target/RISCV/RISCVFeatures.td
+index 361be6435..d47e61c10 100644
+--- a/llvm/lib/Target/RISCV/RISCVFeatures.td
++++ b/llvm/lib/Target/RISCV/RISCVFeatures.td
+@@ -1856,6 +1856,15 @@ def HasVendorXSMTVDot
+       AssemblerPredicate<(all_of FeatureVendorXSMTVDot),
+                          "'XSMTVDot' (SpacemiT Vector Dot Product Extension)">;
+ 
++def FeatureVendorXSMTVDotII
++    : RISCVExtension<1, 0, "SpacemiT IME-II matrix extension "
++                          "(scaled .hp dot product and pack/unpack ops)",
++                     [FeatureVendorXSMTVDot]>;
++def HasVendorXSMTVDotII
++    : Predicate<"Subtarget->hasVendorXSMTVDotII()">,
++      AssemblerPredicate<(all_of FeatureVendorXSMTVDotII),
++                         "'XSMTVDotII' (SpacemiT IME-II matrix extension)">;
++
+ def FeatureVendorXAIFET
+     : RISCVExtension<1, 0, "AI Foundry ET Extension", [FeatureStdExtF]>;
+ def HasXAIFET : Predicate<"Subtarget->hasXAIFET()">,
+diff --git a/llvm/lib/Target/RISCV/RISCVInstrFormatsSpacemitV.td b/llvm/lib/Target/RISCV/RISCVInstrFormatsSpacemitV.td
+index 66535c4e7..d5e66515f 100644
+--- a/llvm/lib/Target/RISCV/RISCVInstrFormatsSpacemitV.td
++++ b/llvm/lib/Target/RISCV/RISCVInstrFormatsSpacemitV.td
+@@ -99,5 +99,28 @@ let hasSideEffects = 0, mayLoad = 0, mayStore = 0 in {
+         !if(EarlyClobber, "@earlyclobber $vd_wb, $vd = $vd_wb", "$vd = $vd_wb");
+     let UseNamedOperandTable = true;
+   }
++
++  // IME-II pack / unpack format (XSMTVDotII).
++  //   funct7 (Inst[31:25]) selects the op group:
++  //     0b0110011  vpack / vupack
++  //     0b0100001  vnpack4
++  //   Inst{14} selects pack (0) vs unpack (1).
++  //   Pure data movement: vd is write-only (no accumulate / no tie).
++  class SMTVPack<bits<7> funct7, bit unpack, string opcodestr>
++      : RVInst<(outs VR:$vd), (ins VR:$vs1, VR:$vs2, uimm2:$level),
++               opcodestr, "$vd, $vs1, $vs2, $level", [], InstFormatR> {
++    bits<5> vd;
++    bits<5> vs1;
++    bits<5> vs2;
++    bits<2> level;
++
++    let Inst{31-25} = funct7;
++    let Inst{24-20} = vs2;
++    let Inst{19-15} = vs1;
++    let Inst{14} = unpack;
++    let Inst{13-12} = level;
++    let Inst{11-7} = vd;
++    let Inst{6-0} = OPC_CUSTOM_1.Value;
++  }
+ }
+ 
+diff --git a/llvm/lib/Target/RISCV/RISCVInstrInfoXSpacemiT.td b/llvm/lib/Target/RISCV/RISCVInstrInfoXSpacemiT.td
+index 41a0f0b73..281aa095f 100644
+--- a/llvm/lib/Target/RISCV/RISCVInstrInfoXSpacemiT.td
++++ b/llvm/lib/Target/RISCV/RISCVInstrInfoXSpacemiT.td
+@@ -46,4 +46,14 @@ let DecoderNamespace = "XSMT" in {
+         def SMT_VMADOT#!toupper(a.Name)#!toupper(b.Name) :
+             SMTVMADotSlide<a.Encoding, b.Encoding, "smt.vmadot"#a.Name#b.Name>, Sched<[]>;
+   }
++
++  // IME-II (XSMTVDotII): pack / unpack staging ops used to lay operands into
++  // the 2D sub-tile layout the matrix ops consume. Encodings verified against
++  // SpacemiT gas (MATCH/MASK): vpack 0x6600002B, vupack 0x6600402B,
++  // vnpack4 0x4200002B; mask 0xFE00407F.
++  let Predicates = [HasVendorXSMTVDotII, IsRV64] in {
++    def SMT_VPACK   : SMTVPack<0b0110011, 0b0, "smt.vpack.vv">, Sched<[]>;
++    def SMT_VUPACK  : SMTVPack<0b0110011, 0b1, "smt.vupack.vv">, Sched<[]>;
++    def SMT_VNPACK4 : SMTVPack<0b0100001, 0b0, "smt.vnpack4.vv">, Sched<[]>;
++  }
+ } // DecoderNamespace = "XSMT"
+diff --git a/llvm/test/MC/RISCV/xsmtvdotii-valid.s b/llvm/test/MC/RISCV/xsmtvdotii-valid.s
+new file mode 100644
+index 000000000..9f9d92d9e
+--- /dev/null
++++ b/llvm/test/MC/RISCV/xsmtvdotii-valid.s
+@@ -0,0 +1,16 @@
++# RUN: llvm-mc -triple=riscv64 -show-encoding -mattr=+xsmtvdotii %s \
++# RUN:        | FileCheck %s --check-prefixes=CHECK-ENC
++# RUN: not llvm-mc -triple=riscv64 -show-encoding %s 2>&1 \
++# RUN:        | FileCheck %s --check-prefix=CHECK-ERROR
++
++// CHECK-ENC:   encoding: [0x2b,0x21,0x6a,0x67]
++// CHECK-ERROR: instruction requires the following: 'XSMTVDotII'
++smt.vpack.vv   v2, v20, v22, 2
++
++// CHECK-ENC:   encoding: [0x2b,0x61,0x6a,0x67]
++// CHECK-ERROR: instruction requires the following: 'XSMTVDotII'
++smt.vupack.vv  v2, v20, v22, 2
++
++// CHECK-ENC:   encoding: [0x2b,0xb4,0x31,0x42]
++// CHECK-ERROR: instruction requires the following: 'XSMTVDotII'
++smt.vnpack4.vv v8, v3, v3, 3
+-- 
+2.34.1
+
+
+From ff2929f1b981eefa36e14440f113ea5a6f60fd2c Mon Sep 17 00:00:00 2001
+From: MK <mike@superexp.ai>
+Date: Sat, 27 Jun 2026 13:12:40 -0400
+Subject: [PATCH 2/6] [RISCV] Add XSMTVDotII vmadot.hp scaled dot-product ops
+
+Add vmadot{,u,su}.hp to the RISC-V MC layer: SMTVMADotHP format and 3 defs.
+Encodings verified byte-exact vs SpacemiT gas (0xF2814C2B/0xCC44082B/0xD645082B;
+MATCH 0xD000002B/0xCC00002B/0xD400002B mask 0xDC00007F). fp16 single-vd dest
+(no even-vd constraint). scale(v0/v1) and elem-type(i4/i8) modeled as uimm1 for
+now; token sugar TODO. All six XSMTVDotII ops assemble + disassemble; MC test
+extended.
+
+powered by Claude
+Co-Authored-By: MK <mike@superexp.ai>
+Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>
+---
+ .../RISCV/RISCVInstrFormatsSpacemitV.td       | 28 +++++++++++++++++++
+ .../Target/RISCV/RISCVInstrInfoXSpacemiT.td   |  7 +++++
+ llvm/test/MC/RISCV/xsmtvdotii-valid.s         | 12 ++++++++
+ 3 files changed, 47 insertions(+)
+
+diff --git a/llvm/lib/Target/RISCV/RISCVInstrFormatsSpacemitV.td b/llvm/lib/Target/RISCV/RISCVInstrFormatsSpacemitV.td
+index d5e66515f..38f1e6be4 100644
+--- a/llvm/lib/Target/RISCV/RISCVInstrFormatsSpacemitV.td
++++ b/llvm/lib/Target/RISCV/RISCVInstrFormatsSpacemitV.td
+@@ -122,5 +122,33 @@ let hasSideEffects = 0, mayLoad = 0, mayStore = 0 in {
+     let Inst{11-7} = vd;
+     let Inst{6-0} = OPC_CUSTOM_1.Value;
+   }
++
++  // IME-II scaled half-precision dot product (XSMTVDotII).
++  //   Inst[31:30]=11, Inst[29]=elem type (i8=1 / i4=0), Inst[28:26]=sign,
++  //   Inst[25]=scale-reg select (v0=0 / v1=1), Inst[14:12]=idx (uimm3).
++  //   Result accumulates in fp16 into a single vd: no even-vd constraint and
++  //   no tie (the scale vector, not vd, carries the running fp16 value).
++  //   TODO: token sugar so $scale prints as v0/v1 and $ty as i4/i8.
++  class SMTVMADotHP<bits<3> sign, string opcodestr>
++      : RVInst<(outs VR:$vd),
++               (ins VR:$vs1, VR:$vs2, uimm1:$scale, uimm3:$idx, uimm1:$ty),
++               opcodestr, "$vd, $vs1, $vs2, $scale, $idx, $ty", [], InstFormatR> {
++    bits<5> vd;
++    bits<5> vs1;
++    bits<5> vs2;
++    bits<1> scale;
++    bits<3> idx;
++    bits<1> ty;
++
++    let Inst{31-30} = 0b11;
++    let Inst{29} = ty;
++    let Inst{28-26} = sign;
++    let Inst{25} = scale;
++    let Inst{24-20} = vs2;
++    let Inst{19-15} = vs1;
++    let Inst{14-12} = idx;
++    let Inst{11-7} = vd;
++    let Inst{6-0} = OPC_CUSTOM_1.Value;
++  }
+ }
+ 
+diff --git a/llvm/lib/Target/RISCV/RISCVInstrInfoXSpacemiT.td b/llvm/lib/Target/RISCV/RISCVInstrInfoXSpacemiT.td
+index 281aa095f..69a847b63 100644
+--- a/llvm/lib/Target/RISCV/RISCVInstrInfoXSpacemiT.td
++++ b/llvm/lib/Target/RISCV/RISCVInstrInfoXSpacemiT.td
+@@ -55,5 +55,12 @@ let DecoderNamespace = "XSMT" in {
+     def SMT_VPACK   : SMTVPack<0b0110011, 0b0, "smt.vpack.vv">, Sched<[]>;
+     def SMT_VUPACK  : SMTVPack<0b0110011, 0b1, "smt.vupack.vv">, Sched<[]>;
+     def SMT_VNPACK4 : SMTVPack<0b0100001, 0b0, "smt.vnpack4.vv">, Sched<[]>;
++
++    // IME-II scaled fp16 dot product. sign[28:26]: SS=100 UU=011 SU=101.
++    // Encodings verified vs SpacemiT gas: MATCH 0xD000002B/0xCC00002B/
++    // 0xD400002B, mask 0xDC00007F.
++    def SMT_VMADOT_HP   : SMTVMADotHP<0b100, "smt.vmadot.hp">,   Sched<[]>;
++    def SMT_VMADOTU_HP  : SMTVMADotHP<0b011, "smt.vmadotu.hp">,  Sched<[]>;
++    def SMT_VMADOTSU_HP : SMTVMADotHP<0b101, "smt.vmadotsu.hp">, Sched<[]>;
+   }
+ } // DecoderNamespace = "XSMT"
+diff --git a/llvm/test/MC/RISCV/xsmtvdotii-valid.s b/llvm/test/MC/RISCV/xsmtvdotii-valid.s
+index 9f9d92d9e..6b92f3d99 100644
+--- a/llvm/test/MC/RISCV/xsmtvdotii-valid.s
++++ b/llvm/test/MC/RISCV/xsmtvdotii-valid.s
+@@ -14,3 +14,15 @@ smt.vupack.vv  v2, v20, v22, 2
+ // CHECK-ENC:   encoding: [0x2b,0xb4,0x31,0x42]
+ // CHECK-ERROR: instruction requires the following: 'XSMTVDotII'
+ smt.vnpack4.vv v8, v3, v3, 3
++
++// CHECK-ENC:   encoding: [0x2b,0x4c,0x81,0xf2]
++// CHECK-ERROR: instruction requires the following: 'XSMTVDotII'
++smt.vmadot.hp   v24, v2, v8, 1, 4, 1
++
++// CHECK-ENC:   encoding: [0x2b,0x08,0x44,0xcc]
++// CHECK-ERROR: instruction requires the following: 'XSMTVDotII'
++smt.vmadotu.hp  v16, v8, v4, 0, 0, 0
++
++// CHECK-ENC:   encoding: [0x2b,0x08,0x45,0xd6]
++// CHECK-ERROR: instruction requires the following: 'XSMTVDotII'
++smt.vmadotsu.hp v16, v10, v4, 1, 0, 0
+-- 
+2.34.1
+
+
+From 40aa3d1808db19bb89a563243f9dd3f7fbea4b75 Mon Sep 17 00:00:00 2001
+From: MK <mike@superexp.ai>
+Date: Sat, 27 Jun 2026 13:18:23 -0400
+Subject: [PATCH 3/6] [RISCV] XSMTVDotII: token operands for vmadot.hp (i4/i8,
+ v0/v1)
+
+Replace the placeholder uimm1 scale/type operands with proper token operands so
+the real SpacemiT syntax assembles:
+- scale: v0/v1  (-> bit25 via parseXSMTScale + printXSMTScale)
+- type:  i4/i8  (-> bit29 via parseXSMTElemType + printXSMTElemType)
+New AsmOperandClasses, RISCVOperand isXSMT* predicates, InstPrinter methods.
+'smt.vmadot.hp v24, v2, v8, v1, 4, i8' now encodes to 0xF2814C2B and round-trips.
+All six XSMTVDotII ops pass with the exact gas syntax; base vmadot unregressed.
+
+powered by Claude
+Co-Authored-By: MK <mike@superexp.ai>
+Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>
+---
+ .../Target/RISCV/AsmParser/RISCVAsmParser.cpp | 49 +++++++++++++++++++
+ .../RISCV/MCTargetDesc/RISCVInstPrinter.cpp   | 12 +++++
+ .../RISCV/MCTargetDesc/RISCVInstPrinter.h     |  4 ++
+ .../RISCV/RISCVInstrFormatsSpacemitV.td       |  3 +-
+ .../Target/RISCV/RISCVInstrInfoXSpacemiT.td   | 33 +++++++++++++
+ llvm/test/MC/RISCV/xsmtvdotii-valid.s         |  6 +--
+ 6 files changed, 103 insertions(+), 4 deletions(-)
+
+diff --git a/llvm/lib/Target/RISCV/AsmParser/RISCVAsmParser.cpp b/llvm/lib/Target/RISCV/AsmParser/RISCVAsmParser.cpp
+index e68f783b9..88d90ee90 100644
+--- a/llvm/lib/Target/RISCV/AsmParser/RISCVAsmParser.cpp
++++ b/llvm/lib/Target/RISCV/AsmParser/RISCVAsmParser.cpp
+@@ -210,6 +210,8 @@ class RISCVAsmParser : public MCTargetAsmParser {
+   ParseStatus parseMaskReg(OperandVector &Operands);
+   ParseStatus parseVScaleReg(OperandVector &Operands);
+   ParseStatus parseTileLambda(OperandVector &Operands);
++  ParseStatus parseXSMTElemType(OperandVector &Operands);
++  ParseStatus parseXSMTScale(OperandVector &Operands);
+   ParseStatus parseInsnDirectiveOpcode(OperandVector &Operands);
+   ParseStatus parseInsnCDirectiveOpcode(OperandVector &Operands);
+   ParseStatus parseGPRAsFPR(OperandVector &Operands);
+@@ -661,6 +663,14 @@ public:
+     return isUImmPred([](int64_t Imm) { return Imm && isUInt<3>(Imm); });
+   }
+ 
++  bool isXSMTElemType() const {
++    return isUImmPred([](int64_t Imm) { return isUInt<1>(Imm); });
++  }
++
++  bool isXSMTScale() const {
++    return isUImmPred([](int64_t Imm) { return isUInt<1>(Imm); });
++  }
++
+   /// Return true if the operand is a valid for the fence instruction e.g.
+   /// ('iorw').
+   bool isFenceArg() const { return Kind == KindTy::Fence; }
+@@ -2573,6 +2583,45 @@ ParseStatus RISCVAsmParser::parseVScaleReg(OperandVector &Operands) {
+   return ParseStatus::Success;
+ }
+ 
++ParseStatus RISCVAsmParser::parseXSMTElemType(OperandVector &Operands) {
++  if (getLexer().isNot(AsmToken::Identifier))
++    return ParseStatus::NoMatch;
++  StringRef Name = getLexer().getTok().getIdentifier();
++  unsigned Val;
++  if (Name == "i4")
++    Val = 0;
++  else if (Name == "i8")
++    Val = 1;
++  else
++    return ParseStatus::NoMatch;
++  SMLoc S = getLoc();
++  SMLoc E = getTok().getEndLoc();
++  getLexer().Lex();
++  Operands.push_back(RISCVOperand::createExpr(
++      MCConstantExpr::create(Val, getContext()), S, E, isRV64()));
++  return ParseStatus::Success;
++}
++
++ParseStatus RISCVAsmParser::parseXSMTScale(OperandVector &Operands) {
++  if (getLexer().isNot(AsmToken::Identifier))
++    return ParseStatus::NoMatch;
++  StringRef Name = getLexer().getTok().getIdentifier();
++  MCRegister Reg = matchRegisterNameHelper(Name);
++  unsigned Val;
++  if (Reg == RISCV::V0)
++    Val = 0;
++  else if (Reg == RISCV::V1)
++    Val = 1;
++  else
++    return ParseStatus::NoMatch;
++  SMLoc S = getLoc();
++  SMLoc E = getTok().getEndLoc();
++  getLexer().Lex();
++  Operands.push_back(RISCVOperand::createExpr(
++      MCConstantExpr::create(Val, getContext()), S, E, isRV64()));
++  return ParseStatus::Success;
++}
++
+ ParseStatus RISCVAsmParser::parseTileLambda(OperandVector &Operands) {
+   if (getLexer().isNot(AsmToken::Identifier))
+     return ParseStatus::NoMatch;
+diff --git a/llvm/lib/Target/RISCV/MCTargetDesc/RISCVInstPrinter.cpp b/llvm/lib/Target/RISCV/MCTargetDesc/RISCVInstPrinter.cpp
+index 52c59d25a..32b878048 100644
+--- a/llvm/lib/Target/RISCV/MCTargetDesc/RISCVInstPrinter.cpp
++++ b/llvm/lib/Target/RISCV/MCTargetDesc/RISCVInstPrinter.cpp
+@@ -162,6 +162,18 @@ void RISCVInstPrinter::printFenceArg(const MCInst *MI, unsigned OpNo,
+     O << "0";
+ }
+ 
++void RISCVInstPrinter::printXSMTElemType(const MCInst *MI, unsigned OpNo,
++                                         const MCSubtargetInfo &STI,
++                                         raw_ostream &O) {
++  O << (MI->getOperand(OpNo).getImm() ? "i8" : "i4");
++}
++
++void RISCVInstPrinter::printXSMTScale(const MCInst *MI, unsigned OpNo,
++                                      const MCSubtargetInfo &STI,
++                                      raw_ostream &O) {
++  O << (MI->getOperand(OpNo).getImm() ? "v1" : "v0");
++}
++
+ void RISCVInstPrinter::printFRMArg(const MCInst *MI, unsigned OpNo,
+                                    const MCSubtargetInfo &STI, raw_ostream &O) {
+   auto FRMArg =
+diff --git a/llvm/lib/Target/RISCV/MCTargetDesc/RISCVInstPrinter.h b/llvm/lib/Target/RISCV/MCTargetDesc/RISCVInstPrinter.h
+index 587eb4180..6f71f806c 100644
+--- a/llvm/lib/Target/RISCV/MCTargetDesc/RISCVInstPrinter.h
++++ b/llvm/lib/Target/RISCV/MCTargetDesc/RISCVInstPrinter.h
+@@ -38,6 +38,10 @@ public:
+                               const MCSubtargetInfo &STI, raw_ostream &O);
+   void printFenceArg(const MCInst *MI, unsigned OpNo,
+                      const MCSubtargetInfo &STI, raw_ostream &O);
++  void printXSMTElemType(const MCInst *MI, unsigned OpNo,
++                         const MCSubtargetInfo &STI, raw_ostream &O);
++  void printXSMTScale(const MCInst *MI, unsigned OpNo,
++                      const MCSubtargetInfo &STI, raw_ostream &O);
+   void printFRMArg(const MCInst *MI, unsigned OpNo, const MCSubtargetInfo &STI,
+                    raw_ostream &O);
+   void printFRMArgLegacy(const MCInst *MI, unsigned OpNo,
+diff --git a/llvm/lib/Target/RISCV/RISCVInstrFormatsSpacemitV.td b/llvm/lib/Target/RISCV/RISCVInstrFormatsSpacemitV.td
+index 38f1e6be4..f679a8d06 100644
+--- a/llvm/lib/Target/RISCV/RISCVInstrFormatsSpacemitV.td
++++ b/llvm/lib/Target/RISCV/RISCVInstrFormatsSpacemitV.td
+@@ -131,7 +131,8 @@ let hasSideEffects = 0, mayLoad = 0, mayStore = 0 in {
+   //   TODO: token sugar so $scale prints as v0/v1 and $ty as i4/i8.
+   class SMTVMADotHP<bits<3> sign, string opcodestr>
+       : RVInst<(outs VR:$vd),
+-               (ins VR:$vs1, VR:$vs2, uimm1:$scale, uimm3:$idx, uimm1:$ty),
++               (ins VR:$vs1, VR:$vs2, XSMTScaleOp:$scale, uimm3:$idx,
++                    XSMTElemTypeOp:$ty),
+                opcodestr, "$vd, $vs1, $vs2, $scale, $idx, $ty", [], InstFormatR> {
+     bits<5> vd;
+     bits<5> vs1;
+diff --git a/llvm/lib/Target/RISCV/RISCVInstrInfoXSpacemiT.td b/llvm/lib/Target/RISCV/RISCVInstrInfoXSpacemiT.td
+index 69a847b63..4963f9dd3 100644
+--- a/llvm/lib/Target/RISCV/RISCVInstrInfoXSpacemiT.td
++++ b/llvm/lib/Target/RISCV/RISCVInstrInfoXSpacemiT.td
+@@ -10,6 +10,39 @@
+ //
+ //===----------------------------------------------------------------------===//
+ 
++// IME-II custom operands: element-type token (i4/i8) and scale-reg token
++// (v0/v1), each a 1-bit immediate field. Defined before the formats include
++// because the .hp format class references them.
++def XSMTElemTypeAsmOperand : AsmOperandClass {
++  let Name = "XSMTElemType";
++  let RenderMethod = "addImmOperands";
++  let ParserMethod = "parseXSMTElemType";
++  let DiagnosticType = "InvalidXSMTElemType";
++  let DiagnosticString = "operand must be i4 or i8";
++}
++def XSMTElemTypeOp : RISCVOp {
++  let ParserMatchClass = XSMTElemTypeAsmOperand;
++  let PrintMethod = "printXSMTElemType";
++  let EncoderMethod = "getImmOpValue";
++  let DecoderMethod = "decodeUImmOperand<1>";
++  let OperandType = "OPERAND_UIMM1";
++}
++
++def XSMTScaleAsmOperand : AsmOperandClass {
++  let Name = "XSMTScale";
++  let RenderMethod = "addImmOperands";
++  let ParserMethod = "parseXSMTScale";
++  let DiagnosticType = "InvalidXSMTScale";
++  let DiagnosticString = "operand must be v0 or v1";
++}
++def XSMTScaleOp : RISCVOp {
++  let ParserMatchClass = XSMTScaleAsmOperand;
++  let PrintMethod = "printXSMTScale";
++  let EncoderMethod = "getImmOpValue";
++  let DecoderMethod = "decodeUImmOperand<1>";
++  let OperandType = "OPERAND_UIMM1";
++}
++
+ include "RISCVInstrFormatsSpacemitV.td"
+ 
+ let DecoderNamespace = "XSMT" in {
+diff --git a/llvm/test/MC/RISCV/xsmtvdotii-valid.s b/llvm/test/MC/RISCV/xsmtvdotii-valid.s
+index 6b92f3d99..8ec1208e9 100644
+--- a/llvm/test/MC/RISCV/xsmtvdotii-valid.s
++++ b/llvm/test/MC/RISCV/xsmtvdotii-valid.s
+@@ -17,12 +17,12 @@ smt.vnpack4.vv v8, v3, v3, 3
+ 
+ // CHECK-ENC:   encoding: [0x2b,0x4c,0x81,0xf2]
+ // CHECK-ERROR: instruction requires the following: 'XSMTVDotII'
+-smt.vmadot.hp   v24, v2, v8, 1, 4, 1
++smt.vmadot.hp   v24, v2, v8, v1, 4, i8
+ 
+ // CHECK-ENC:   encoding: [0x2b,0x08,0x44,0xcc]
+ // CHECK-ERROR: instruction requires the following: 'XSMTVDotII'
+-smt.vmadotu.hp  v16, v8, v4, 0, 0, 0
++smt.vmadotu.hp  v16, v8, v4, v0, 0, i4
+ 
+ // CHECK-ENC:   encoding: [0x2b,0x08,0x45,0xd6]
+ // CHECK-ERROR: instruction requires the following: 'XSMTVDotII'
+-smt.vmadotsu.hp v16, v10, v4, 1, 0, 0
++smt.vmadotsu.hp v16, v10, v4, v1, 0, i4
+-- 
+2.34.1
+
+
+From 522b581d2dc4ab0f7420002ebe69d694af53f8b4 Mon Sep 17 00:00:00 2001
+From: MK <mike@superexp.ai>
+Date: Sat, 27 Jun 2026 13:41:39 -0400
+Subject: [PATCH 4/6] =?UTF-8?q?[RISCV]=20XSMTVDotII:=20typed=20base=20vmad?=
+ =?UTF-8?q?ot=20(i4/i8)=20=E2=80=94=20full=20kernel=20coverage?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Add the explicit element-type operand to the base vmadot ops at bit29: i4=0,
+i8=1. Modeled as a required XSMTElemTypeBaseOp whose printer omits the default
+i8 (so 3-operand disassembly is unchanged), with InstAliases supplying the bare
+3-operand syntax (ty=i8). One instruction -> no decoder conflict; explicit alias
+-> reliable default (unlike the DefaultMethod optional-operand path).
+
+With this, ALL 263 unique IME instructions emitted by the spacemit-llama.cpp
+kernels assemble byte-exact vs SpacemiT gas (263/263). Base xsmtvdot tests
+unregressed; MC test extended with typed-base cases.
+
+powered by Claude
+Co-Authored-By: MK <mike@superexp.ai>
+Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>
+---
+ .../RISCV/MCTargetDesc/RISCVInstPrinter.cpp    | 10 ++++++++++
+ .../RISCV/MCTargetDesc/RISCVInstPrinter.h      |  2 ++
+ .../Target/RISCV/RISCVInstrFormatsSpacemitV.td | 16 ++++++++++++----
+ .../Target/RISCV/RISCVInstrInfoXSpacemiT.td    | 18 ++++++++++++++++++
+ llvm/test/MC/RISCV/xsmtvdotii-valid.s          |  8 ++++++++
+ 5 files changed, 50 insertions(+), 4 deletions(-)
+
+diff --git a/llvm/lib/Target/RISCV/MCTargetDesc/RISCVInstPrinter.cpp b/llvm/lib/Target/RISCV/MCTargetDesc/RISCVInstPrinter.cpp
+index 32b878048..1539a9f1f 100644
+--- a/llvm/lib/Target/RISCV/MCTargetDesc/RISCVInstPrinter.cpp
++++ b/llvm/lib/Target/RISCV/MCTargetDesc/RISCVInstPrinter.cpp
+@@ -174,6 +174,16 @@ void RISCVInstPrinter::printXSMTScale(const MCInst *MI, unsigned OpNo,
+   O << (MI->getOperand(OpNo).getImm() ? "v1" : "v0");
+ }
+ 
++void RISCVInstPrinter::printXSMTElemTypeOpt(const MCInst *MI, unsigned OpNo,
++                                            const MCSubtargetInfo &STI,
++                                            raw_ostream &O) {
++  // Omit the default i8 so the canonical 3-operand form is preserved.
++  unsigned Imm = MI->getOperand(OpNo).getImm();
++  if (PrintAliases && !NoAliases && Imm == 1)
++    return;
++  O << (Imm ? ", i8" : ", i4");
++}
++
+ void RISCVInstPrinter::printFRMArg(const MCInst *MI, unsigned OpNo,
+                                    const MCSubtargetInfo &STI, raw_ostream &O) {
+   auto FRMArg =
+diff --git a/llvm/lib/Target/RISCV/MCTargetDesc/RISCVInstPrinter.h b/llvm/lib/Target/RISCV/MCTargetDesc/RISCVInstPrinter.h
+index 6f71f806c..2471a87a7 100644
+--- a/llvm/lib/Target/RISCV/MCTargetDesc/RISCVInstPrinter.h
++++ b/llvm/lib/Target/RISCV/MCTargetDesc/RISCVInstPrinter.h
+@@ -42,6 +42,8 @@ public:
+                          const MCSubtargetInfo &STI, raw_ostream &O);
+   void printXSMTScale(const MCInst *MI, unsigned OpNo,
+                       const MCSubtargetInfo &STI, raw_ostream &O);
++  void printXSMTElemTypeOpt(const MCInst *MI, unsigned OpNo,
++                            const MCSubtargetInfo &STI, raw_ostream &O);
+   void printFRMArg(const MCInst *MI, unsigned OpNo, const MCSubtargetInfo &STI,
+                    raw_ostream &O);
+   void printFRMArgLegacy(const MCInst *MI, unsigned OpNo,
+diff --git a/llvm/lib/Target/RISCV/RISCVInstrFormatsSpacemitV.td b/llvm/lib/Target/RISCV/RISCVInstrFormatsSpacemitV.td
+index f679a8d06..a5cd1eaba 100644
+--- a/llvm/lib/Target/RISCV/RISCVInstrFormatsSpacemitV.td
++++ b/llvm/lib/Target/RISCV/RISCVInstrFormatsSpacemitV.td
+@@ -59,15 +59,23 @@ defvar SlideEncodes = [SlideEncode<0b00, "1">,
+ //===----------------------------------------------------------------------===//
+ 
+ let hasSideEffects = 0, mayLoad = 0, mayStore = 0 in {
+-  // Base vector dot product (no slide) format.
++  // Base vector dot product (no slide) format, with an explicit element-type
++  // operand at bit 29 (i4=0 / i8=1). The printer omits the default i8 so the
++  // canonical 3-operand disassembly is unchanged; the bare 3-operand syntax is
++  // provided by an InstAlias (ty=i8). With ty=i8 the encoding equals the
++  // original OPMMA form.
+   class SMTVMADot<bits<2> sign, string opcodestr, bit EarlyClobber = 0>
+-      : RVInst<(outs VRM2:$vd_wb), (ins VRM2:$vd, VR:$vs1, VR:$vs2),
+-               opcodestr, "$vd, $vs1, $vs2", [], InstFormatR> {
++      : RVInst<(outs VRM2:$vd_wb),
++               (ins VRM2:$vd, VR:$vs1, VR:$vs2, XSMTElemTypeBaseOp:$ty),
++               opcodestr, "$vd, $vs1, $vs2$ty", [], InstFormatR> {
+     bits<5> vd;
+     bits<5> vs1;
+     bits<5> vs2;
++    bits<1> ty;
+ 
+-    let Inst{31-25} = OPMMA.Value;
++    let Inst{31-30} = 0b11;
++    let Inst{29} = ty;
++    let Inst{28-25} = 0b0001;
+     let Inst{24-20} = vs2;
+     let Inst{19-15} = vs1;
+     let Inst{14} = 0b0;
+diff --git a/llvm/lib/Target/RISCV/RISCVInstrInfoXSpacemiT.td b/llvm/lib/Target/RISCV/RISCVInstrInfoXSpacemiT.td
+index 4963f9dd3..cb0781e43 100644
+--- a/llvm/lib/Target/RISCV/RISCVInstrInfoXSpacemiT.td
++++ b/llvm/lib/Target/RISCV/RISCVInstrInfoXSpacemiT.td
+@@ -43,6 +43,16 @@ def XSMTScaleOp : RISCVOp {
+   let OperandType = "OPERAND_UIMM1";
+ }
+ 
++// Element-type operand for the base vmadot ops: same parsing (i4/i8) but the
++// printer omits the default i8 so the canonical disassembly stays 3-operand.
++def XSMTElemTypeBaseOp : RISCVOp {
++  let ParserMatchClass = XSMTElemTypeAsmOperand;
++  let PrintMethod = "printXSMTElemTypeOpt";
++  let EncoderMethod = "getImmOpValue";
++  let DecoderMethod = "decodeUImmOperand<1>";
++  let OperandType = "OPERAND_UIMM1";
++}
++
+ include "RISCVInstrFormatsSpacemitV.td"
+ 
+ let DecoderNamespace = "XSMT" in {
+@@ -97,3 +107,11 @@ let DecoderNamespace = "XSMT" in {
+     def SMT_VMADOTSU_HP : SMTVMADotHP<0b101, "smt.vmadotsu.hp">, Sched<[]>;
+   }
+ } // DecoderNamespace = "XSMT"
++
++// Bare 3-operand syntax for the base vmadot ops maps to the explicit-i8 form.
++// (Outside the DecoderNamespace block: InstAlias has no DecoderNamespace field.)
++let Predicates = [HasVendorXSMTVDot, IsRV64] in
++  foreach a = VTypeEncodes in
++    def : InstAlias<"smt.vmadot"#a.Name#" $vd, $vs1, $vs2",
++                    (!cast<Instruction>("SMT_VMADOT"#!toupper(a.Name))
++                     VRM2:$vd, VR:$vs1, VR:$vs2, 1)>;
+diff --git a/llvm/test/MC/RISCV/xsmtvdotii-valid.s b/llvm/test/MC/RISCV/xsmtvdotii-valid.s
+index 8ec1208e9..a4a389a8c 100644
+--- a/llvm/test/MC/RISCV/xsmtvdotii-valid.s
++++ b/llvm/test/MC/RISCV/xsmtvdotii-valid.s
+@@ -26,3 +26,11 @@ smt.vmadotu.hp  v16, v8, v4, v0, 0, i4
+ // CHECK-ENC:   encoding: [0x2b,0x08,0x45,0xd6]
+ // CHECK-ERROR: instruction requires the following: 'XSMTVDotII'
+ smt.vmadotsu.hp v16, v10, v4, v1, 0, i4
++
++// CHECK-ENC:   encoding: [0x2b,0x28,0x45,0xc2]
++// CHECK-ERROR: instruction requires the following: 'XSMTVDotII'
++smt.vmadotsu v16, v10, v4, i4
++
++// CHECK-ENC:   encoding: [0x2b,0xba,0x41,0xc2]
++// CHECK-ERROR: instruction requires the following: 'XSMTVDotII'
++smt.vmadot v20, v3, v4, i4
+-- 
+2.34.1
+
+
+From 5b81b2248ae89ca27e4ed0ed0cf4de22f15e1845 Mon Sep 17 00:00:00 2001
+From: MK <mike@superexp.ai>
+Date: Sat, 27 Jun 2026 14:35:41 -0400
+Subject: [PATCH 5/6] [RISCV] XSMTVDotII: add invalid-operand MC tests
+
+Negative tests for the IME-II ops: bad element-type token (i7/i3), scale reg
+not v0/v1, idx out of uimm3 range, pack level out of uimm2 range. Required for
+upstream submission.
+
+powered by Claude
+Co-Authored-By: MK <mike@superexp.ai>
+Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>
+---
+ llvm/test/MC/RISCV/xsmtvdotii-invalid.s | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+ create mode 100644 llvm/test/MC/RISCV/xsmtvdotii-invalid.s
+
+diff --git a/llvm/test/MC/RISCV/xsmtvdotii-invalid.s b/llvm/test/MC/RISCV/xsmtvdotii-invalid.s
+new file mode 100644
+index 000000000..4edede54e
+--- /dev/null
++++ b/llvm/test/MC/RISCV/xsmtvdotii-invalid.s
+@@ -0,0 +1,12 @@
++# RUN: not llvm-mc -triple=riscv64 -mattr=+xsmtvdotii %s 2>&1 | FileCheck %s
++
++# bad element type token
++smt.vmadot.hp v24, v2, v8, v1, 4, i7  # CHECK: error: operand must be i4 or i8
++# scale reg must be v0/v1
++smt.vmadot.hp v24, v2, v8, v2, 4, i8  # CHECK: error: operand must be v0 or v1
++# idx out of range (uimm3 -> 0..7)
++smt.vmadot.hp v24, v2, v8, v1, 8, i8  # CHECK: error: immediate must be an integer in the range [0, 7]
++# pack level out of range (uimm2 -> 0..3)
++smt.vpack.vv v2, v20, v22, 4          # CHECK: error: immediate must be an integer in the range [0, 3]
++# typed base: bad type token
++smt.vmadotsu v16, v10, v4, i3         # CHECK: error: operand must be i4 or i8
+-- 
+2.34.1
+
+
+From ed02f069e43d4259fafb212395d8cb5106e2177e Mon Sep 17 00:00:00 2001
+From: MK <mike@superexp.ai>
+Date: Sat, 27 Jun 2026 15:12:41 -0400
+Subject: [PATCH 6/6] [RISCV] XSMTVDotII: fix test CHECK-ERROR feature for
+ typed base vmadot
+
+The typed base vmadot (vmadot{,u,su} ...,i4) is gated on XSMTVDot (base), not
+XSMTVDotII; correct the CHECK-ERROR feature name. Full MC/RISCV lit run: all
+xsmt + core + rvv tests pass; remaining failures are unrelated pre-existing
+infra (riscv32-apple-macho, llc-dependent twice.ll).
+
+powered by Claude
+Co-Authored-By: MK <mike@superexp.ai>
+Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>
+---
+ llvm/test/MC/RISCV/xsmtvdotii-valid.s | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/llvm/test/MC/RISCV/xsmtvdotii-valid.s b/llvm/test/MC/RISCV/xsmtvdotii-valid.s
+index a4a389a8c..23154ebb1 100644
+--- a/llvm/test/MC/RISCV/xsmtvdotii-valid.s
++++ b/llvm/test/MC/RISCV/xsmtvdotii-valid.s
+@@ -28,9 +28,9 @@ smt.vmadotu.hp  v16, v8, v4, v0, 0, i4
+ smt.vmadotsu.hp v16, v10, v4, v1, 0, i4
+ 
+ // CHECK-ENC:   encoding: [0x2b,0x28,0x45,0xc2]
+-// CHECK-ERROR: instruction requires the following: 'XSMTVDotII'
++// CHECK-ERROR: instruction requires the following: 'XSMTVDot'
+ smt.vmadotsu v16, v10, v4, i4
+ 
+ // CHECK-ENC:   encoding: [0x2b,0xba,0x41,0xc2]
+-// CHECK-ERROR: instruction requires the following: 'XSMTVDotII'
++// CHECK-ERROR: instruction requires the following: 'XSMTVDot'
+ smt.vmadot v20, v3, v4, i4
+-- 
+2.34.1
+

@@ -1,0 +1,15 @@
+diff --git a/compiler/rustc_target/src/target_features.rs b/compiler/rustc_target/src/target_features.rs
+index 4977e6c1..a39fecd8 100644
+--- a/compiler/rustc_target/src/target_features.rs
++++ b/compiler/rustc_target/src/target_features.rs
+@@ -709,6 +709,10 @@ pub fn toggle_allowed(&self) -> Result<(), &'static str> {
+     ("unaligned-scalar-mem", Unstable(sym::riscv_target_feature), &[]),
+     ("unaligned-vector-mem", Unstable(sym::riscv_target_feature), &[]),
+     ("v", Unstable(sym::riscv_target_feature), &["zvl128b", "zve64d"]),
++    // SpacemiT IME (vendor): base vector dot product and the IME-II
++    // scaled .hp dot product + pack/unpack ops. Gated unstable.
++    ("xsmtvdot", Unstable(sym::riscv_target_feature), &["zve32f"]),
++    ("xsmtvdotii", Unstable(sym::riscv_target_feature), &["xsmtvdot"]),
+     ("za64rs", Stable, &["za128rs"]), // Za64rs ⊃ Za128rs
+     ("za128rs", Stable, &[]),
+     ("zaamo", Stable, &[]),

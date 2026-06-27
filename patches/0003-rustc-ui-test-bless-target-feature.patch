@@ -1,0 +1,13 @@
+diff --git a/tests/ui/check-cfg/target_feature.stderr b/tests/ui/check-cfg/target_feature.stderr
+index bcc3abf4..dec8ac19 100644
+--- a/tests/ui/check-cfg/target_feature.stderr
++++ b/tests/ui/check-cfg/target_feature.stderr
+@@ -419,6 +419,8 @@ LL |     cfg!(target_feature = "_UNEXPECTED_VALUE");
+ `xsavec`
+ `xsaveopt`
+ `xsaves`
++`xsmtvdot`
++`xsmtvdotii`
+ `za128rs`
+ `za64rs`
+ `zaamo`

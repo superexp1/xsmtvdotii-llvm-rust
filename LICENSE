@@ -1,0 +1,13 @@
+The patches under patches/ modify LLVM and Rust and are therefore licensed
+under those projects' terms:
+  - LLVM changes: Apache License v2.0 with LLVM Exceptions.
+  - Rust changes: dual MIT / Apache-2.0 (rust-lang/rust).
+
+The standalone tooling in this repository (gen_bridge.py, smt_prefix.py, the
+encoding tables, and the docs) is licensed under Apache-2.0:
+
+  Copyright 2026 SuperExp
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use these files except in compliance with the License.
+  You may obtain a copy of the License at
+      http://www.apache.org/licenses/LICENSE-2.0

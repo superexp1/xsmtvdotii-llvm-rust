@@ -1,0 +1,302 @@
+diff --git a/llvm/lib/Target/RISCV/AsmParser/RISCVAsmParser.cpp b/llvm/lib/Target/RISCV/AsmParser/RISCVAsmParser.cpp
+index 9bb3724c9..a045b086e 100644
+--- a/llvm/lib/Target/RISCV/AsmParser/RISCVAsmParser.cpp
++++ b/llvm/lib/Target/RISCV/AsmParser/RISCVAsmParser.cpp
+@@ -210,6 +210,8 @@ class RISCVAsmParser : public MCTargetAsmParser {
+   ParseStatus parseInsnCDirectiveOpcode(OperandVector &Operands);
+   ParseStatus parseGPRAsFPR(OperandVector &Operands);
+   ParseStatus parseGPRAsFPR64(OperandVector &Operands);
++  ParseStatus parseXSMTElemType(OperandVector &Operands);
++  ParseStatus parseXSMTScale(OperandVector &Operands);
+   ParseStatus parseGPRPairAsFPR64(OperandVector &Operands);
+   template <bool IsRV64Inst> ParseStatus parseGPRPair(OperandVector &Operands);
+   ParseStatus parseGPRPair(OperandVector &Operands, bool IsRV64Inst);
+@@ -634,6 +636,14 @@ public:
+     return Kind == KindTy::VType && RISCVVType::isValidXSfmmVType(VType.Val);
+   }
+ 
++  bool isXSMTElemType() const {
++    return isUImmPred([](int64_t Imm) { return isUInt<1>(Imm); });
++  }
++
++  bool isXSMTScale() const {
++    return isUImmPred([](int64_t Imm) { return isUInt<1>(Imm); });
++  }
++
+   /// Return true if the operand is a valid for the fence instruction e.g.
+   /// ('iorw').
+   bool isFenceArg() const { return Kind == KindTy::Fence; }
+@@ -2549,6 +2559,45 @@ ParseStatus RISCVAsmParser::parseGPRPairAsFPR64(OperandVector &Operands) {
+   return ParseStatus::Success;
+ }
+ 
++ParseStatus RISCVAsmParser::parseXSMTElemType(OperandVector &Operands) {
++  if (getLexer().isNot(AsmToken::Identifier))
++    return ParseStatus::NoMatch;
++  StringRef Name = getLexer().getTok().getIdentifier();
++  unsigned Val;
++  if (Name == "i4")
++    Val = 0;
++  else if (Name == "i8")
++    Val = 1;
++  else
++    return ParseStatus::NoMatch;
++  SMLoc S = getLoc();
++  SMLoc E = getTok().getEndLoc();
++  getLexer().Lex();
++  Operands.push_back(RISCVOperand::createExpr(
++      MCConstantExpr::create(Val, getContext()), S, E, isRV64()));
++  return ParseStatus::Success;
++}
++
++ParseStatus RISCVAsmParser::parseXSMTScale(OperandVector &Operands) {
++  if (getLexer().isNot(AsmToken::Identifier))
++    return ParseStatus::NoMatch;
++  StringRef Name = getLexer().getTok().getIdentifier();
++  MCRegister Reg = matchRegisterNameHelper(Name);
++  unsigned Val;
++  if (Reg == RISCV::V0)
++    Val = 0;
++  else if (Reg == RISCV::V1)
++    Val = 1;
++  else
++    return ParseStatus::NoMatch;
++  SMLoc S = getLoc();
++  SMLoc E = getTok().getEndLoc();
++  getLexer().Lex();
++  Operands.push_back(RISCVOperand::createExpr(
++      MCConstantExpr::create(Val, getContext()), S, E, isRV64()));
++  return ParseStatus::Success;
++}
++
+ template <bool IsRV64>
+ ParseStatus RISCVAsmParser::parseGPRPair(OperandVector &Operands) {
+   return parseGPRPair(Operands, IsRV64);
+diff --git a/llvm/lib/Target/RISCV/MCTargetDesc/RISCVInstPrinter.cpp b/llvm/lib/Target/RISCV/MCTargetDesc/RISCVInstPrinter.cpp
+index 1fa5eea4c..68dfdda7f 100644
+--- a/llvm/lib/Target/RISCV/MCTargetDesc/RISCVInstPrinter.cpp
++++ b/llvm/lib/Target/RISCV/MCTargetDesc/RISCVInstPrinter.cpp
+@@ -156,6 +156,28 @@ void RISCVInstPrinter::printFenceArg(const MCInst *MI, unsigned OpNo,
+     O << "0";
+ }
+ 
++void RISCVInstPrinter::printXSMTElemType(const MCInst *MI, unsigned OpNo,
++                                         const MCSubtargetInfo &STI,
++                                         raw_ostream &O) {
++  O << (MI->getOperand(OpNo).getImm() ? "i8" : "i4");
++}
++
++void RISCVInstPrinter::printXSMTScale(const MCInst *MI, unsigned OpNo,
++                                      const MCSubtargetInfo &STI,
++                                      raw_ostream &O) {
++  O << (MI->getOperand(OpNo).getImm() ? "v1" : "v0");
++}
++
++void RISCVInstPrinter::printXSMTElemTypeOpt(const MCInst *MI, unsigned OpNo,
++                                            const MCSubtargetInfo &STI,
++                                            raw_ostream &O) {
++  // Omit the default i8 so the canonical 3-operand form is preserved.
++  unsigned Imm = MI->getOperand(OpNo).getImm();
++  if (PrintAliases && !NoAliases && Imm == 1)
++    return;
++  O << (Imm ? ", i8" : ", i4");
++}
++
+ void RISCVInstPrinter::printFRMArg(const MCInst *MI, unsigned OpNo,
+                                    const MCSubtargetInfo &STI, raw_ostream &O) {
+   auto FRMArg =
+diff --git a/llvm/lib/Target/RISCV/MCTargetDesc/RISCVInstPrinter.h b/llvm/lib/Target/RISCV/MCTargetDesc/RISCVInstPrinter.h
+index 17469bd87..39060afc6 100644
+--- a/llvm/lib/Target/RISCV/MCTargetDesc/RISCVInstPrinter.h
++++ b/llvm/lib/Target/RISCV/MCTargetDesc/RISCVInstPrinter.h
+@@ -38,6 +38,12 @@ public:
+                               const MCSubtargetInfo &STI, raw_ostream &O);
+   void printFenceArg(const MCInst *MI, unsigned OpNo,
+                      const MCSubtargetInfo &STI, raw_ostream &O);
++  void printXSMTElemType(const MCInst *MI, unsigned OpNo,
++                         const MCSubtargetInfo &STI, raw_ostream &O);
++  void printXSMTScale(const MCInst *MI, unsigned OpNo,
++                      const MCSubtargetInfo &STI, raw_ostream &O);
++  void printXSMTElemTypeOpt(const MCInst *MI, unsigned OpNo,
++                            const MCSubtargetInfo &STI, raw_ostream &O);
+   void printFRMArg(const MCInst *MI, unsigned OpNo, const MCSubtargetInfo &STI,
+                    raw_ostream &O);
+   void printFRMArgLegacy(const MCInst *MI, unsigned OpNo,
+diff --git a/llvm/lib/Target/RISCV/RISCVFeatures.td b/llvm/lib/Target/RISCV/RISCVFeatures.td
+index 494371901..5c1a87653 100644
+--- a/llvm/lib/Target/RISCV/RISCVFeatures.td
++++ b/llvm/lib/Target/RISCV/RISCVFeatures.td
+@@ -1729,6 +1729,15 @@ def HasVendorXSMTVDot
+       AssemblerPredicate<(all_of FeatureVendorXSMTVDot),
+                          "'XSMTVDot' (SpacemiT Vector Dot Product Extension)">;
+ 
++def FeatureVendorXSMTVDotII
++    : RISCVExtension<1, 0, "SpacemiT IME-II matrix extension "
++                          "(scaled .hp dot product and pack/unpack ops)",
++                     [FeatureVendorXSMTVDot]>;
++def HasVendorXSMTVDotII
++    : Predicate<"Subtarget->hasVendorXSMTVDotII()">,
++      AssemblerPredicate<(all_of FeatureVendorXSMTVDotII),
++                         "'XSMTVDotII' (SpacemiT IME-II matrix extension)">;
++
+ //===----------------------------------------------------------------------===//
+ // LLVM specific features and extensions
+ //===----------------------------------------------------------------------===//
+diff --git a/llvm/lib/Target/RISCV/RISCVInstrInfoXSpacemiT.td b/llvm/lib/Target/RISCV/RISCVInstrInfoXSpacemiT.td
+index 0f9b79506..6f449eea8 100644
+--- a/llvm/lib/Target/RISCV/RISCVInstrInfoXSpacemiT.td
++++ b/llvm/lib/Target/RISCV/RISCVInstrInfoXSpacemiT.td
+@@ -54,20 +54,68 @@ def SMT_VDot_Slide1 : SMTVEncoding2<0b00>;
+ def SMT_VDot_Slide2 : SMTVEncoding2<0b01>;
+ def SMT_VDot_Slide3 : SMTVEncoding2<0b10>;
+ 
++//===----------------------------------------------------------------------===//
++// IME-II custom operands: element-type token (i4/i8) and scale-reg token
++// (v0/v1), each a 1-bit immediate field. The "Base" variant prints i8 as the
++// empty default (3-operand canonical form for base vmadot).
++//===----------------------------------------------------------------------===//
++def XSMTElemTypeAsmOperand : AsmOperandClass {
++  let Name = "XSMTElemType";
++  let RenderMethod = "addImmOperands";
++  let ParserMethod = "parseXSMTElemType";
++  let DiagnosticType = "InvalidXSMTElemType";
++  let DiagnosticString = "operand must be i4 or i8";
++}
++def XSMTElemTypeOp : RISCVOp {
++  let ParserMatchClass = XSMTElemTypeAsmOperand;
++  let PrintMethod = "printXSMTElemType";
++  let EncoderMethod = "getImmOpValue";
++  let DecoderMethod = "decodeUImmOperand<1>";
++  let OperandType = "OPERAND_UIMM1";
++}
++def XSMTElemTypeBaseOp : RISCVOp {
++  let ParserMatchClass = XSMTElemTypeAsmOperand;
++  let PrintMethod = "printXSMTElemTypeOpt";
++  let EncoderMethod = "getImmOpValue";
++  let DecoderMethod = "decodeUImmOperand<1>";
++  let OperandType = "OPERAND_UIMM1";
++}
++def XSMTScaleAsmOperand : AsmOperandClass {
++  let Name = "XSMTScale";
++  let RenderMethod = "addImmOperands";
++  let ParserMethod = "parseXSMTScale";
++  let DiagnosticType = "InvalidXSMTScale";
++  let DiagnosticString = "operand must be v0 or v1";
++}
++def XSMTScaleOp : RISCVOp {
++  let ParserMatchClass = XSMTScaleAsmOperand;
++  let PrintMethod = "printXSMTScale";
++  let EncoderMethod = "getImmOpValue";
++  let DecoderMethod = "decodeUImmOperand<1>";
++  let OperandType = "OPERAND_UIMM1";
++}
++
+ //===----------------------------------------------------------------------===//
+ // Instruction formats
+ //===----------------------------------------------------------------------===//
+ 
+ let hasSideEffects = 0, mayLoad = 0, mayStore = 0 in {
+-// Base vector dot product (no slide) format.
++// Base vector dot product (no slide) format, with an explicit element-type
++// operand at bit 29 (i4=0 / i8=1). The printer omits the default i8 so the
++// canonical 3-operand disassembly is unchanged; the bare 3-operand syntax is
++// provided by an InstAlias (ty=i8). With ty=i8 the encoding equals the original
++// OPMMA form.
+ class RVInstSMTVDot<SMTVEncoding2 sign, string opcodestr>
+-    : RVInst<(outs VRM2:$vd), (ins VR:$vs1, VR:$vs2), opcodestr,
+-             "$vd, $vs1, $vs2", [], InstFormatR> {
++    : RVInst<(outs VRM2:$vd), (ins VR:$vs1, VR:$vs2, XSMTElemTypeBaseOp:$ty),
++             opcodestr, "$vd, $vs1, $vs2$ty", [], InstFormatR> {
+   bits<5> vd;
+   bits<5> vs1;
+   bits<5> vs2;
++  bits<1> ty;
+ 
+-  let Inst{31-25} = OPMMA.Value;
++  let Inst{31-30} = 0b11;
++  let Inst{29} = ty;
++  let Inst{28-25} = 0b0001;
+   let Inst{24-20} = vs2;
+   let Inst{19-15} = vs1;
+   let Inst{14} = 0b0;
+@@ -77,6 +125,50 @@ class RVInstSMTVDot<SMTVEncoding2 sign, string opcodestr>
+   let Inst{6-0} = OPC_CUSTOM_1.Value;
+ }
+ 
++// IME-II pack/unpack format. funct7 (Inst[31:25]): 0b0110011 vpack/vupack,
++// 0b0100001 vnpack4; Inst{14} selects pack(0)/unpack(1); pure data movement.
++class RVInstSMTVPack<bits<7> funct7, bit unpack, string opcodestr>
++    : RVInst<(outs VR:$vd), (ins VR:$vs1, VR:$vs2, uimm2:$level), opcodestr,
++             "$vd, $vs1, $vs2, $level", [], InstFormatR> {
++  bits<5> vd;
++  bits<5> vs1;
++  bits<5> vs2;
++  bits<2> level;
++
++  let Inst{31-25} = funct7;
++  let Inst{24-20} = vs2;
++  let Inst{19-15} = vs1;
++  let Inst{14} = unpack;
++  let Inst{13-12} = level;
++  let Inst{11-7} = vd;
++  let Inst{6-0} = OPC_CUSTOM_1.Value;
++}
++
++// IME-II scaled fp16 dot product. Inst[31:30]=11, [29]=type(i8=1/i4=0),
++// [28:26]=sign, [25]=scale reg(v0=0/v1=1), [14:12]=idx; fp16 single vd.
++class RVInstSMTVMADotHP<bits<3> sign, string opcodestr>
++    : RVInst<(outs VR:$vd),
++             (ins VR:$vs1, VR:$vs2, XSMTScaleOp:$scale, uimm3:$idx,
++                  XSMTElemTypeOp:$ty),
++             opcodestr, "$vd, $vs1, $vs2, $scale, $idx, $ty", [], InstFormatR> {
++  bits<5> vd;
++  bits<5> vs1;
++  bits<5> vs2;
++  bits<1> scale;
++  bits<3> idx;
++  bits<1> ty;
++
++  let Inst{31-30} = 0b11;
++  let Inst{29} = ty;
++  let Inst{28-26} = sign;
++  let Inst{25} = scale;
++  let Inst{24-20} = vs2;
++  let Inst{19-15} = vs1;
++  let Inst{14-12} = idx;
++  let Inst{11-7} = vd;
++  let Inst{6-0} = OPC_CUSTOM_1.Value;
++}
++
+ // Sliding-window vector dot product format.
+ class RVInstSMTVDotSlide<SMTVEncoding2 funct2, SMTVEncoding2 sign, string opcodestr>
+     : RVInst<(outs VRM2:$vd), (ins VRM2:$vs1, VR:$vs2), opcodestr,
+@@ -138,4 +230,29 @@ def SMT_VMADOT3U  : RVInstSMTVDotSlide<SMT_VDot_Slide3, SMT_VDot_UU, "smt.vmadot
+ def SMT_VMADOT3SU : RVInstSMTVDotSlide<SMT_VDot_Slide3, SMT_VDot_SU, "smt.vmadot3su">;
+ def SMT_VMADOT3US : RVInstSMTVDotSlide<SMT_VDot_Slide3, SMT_VDot_US, "smt.vmadot3us">;
+ }
++
++// IME-II (XSMTVDotII): pack/unpack staging + scaled fp16 dot product.
++// Encodings verified vs SpacemiT gas: vpack 0x6600002B, vupack 0x6600402B,
++// vnpack4 0x4200002B (mask 0xFE00407F); vmadot.hp 0xD000002B,
++// vmadotu.hp 0xCC00002B, vmadotsu.hp 0xD400002B (mask 0xDC00007F).
++let Predicates = [HasVendorXSMTVDotII] in {
++def SMT_VPACK   : RVInstSMTVPack<0b0110011, 0b0, "smt.vpack.vv">;
++def SMT_VUPACK  : RVInstSMTVPack<0b0110011, 0b1, "smt.vupack.vv">;
++def SMT_VNPACK4 : RVInstSMTVPack<0b0100001, 0b0, "smt.vnpack4.vv">;
++def SMT_VMADOT_HP   : RVInstSMTVMADotHP<0b100, "smt.vmadot.hp">;
++def SMT_VMADOTU_HP  : RVInstSMTVMADotHP<0b011, "smt.vmadotu.hp">;
++def SMT_VMADOTSU_HP : RVInstSMTVMADotHP<0b101, "smt.vmadotsu.hp">;
++}
+ } // DecoderNamespace = "XSMT"
++
++// Bare 3-operand syntax for the base vmadot ops maps to the explicit-i8 form.
++let Predicates = [HasVendorXSMTVDot] in {
++def : InstAlias<"smt.vmadot $vd, $vs1, $vs2",
++                (SMT_VMADOT VRM2:$vd, VR:$vs1, VR:$vs2, 1)>;
++def : InstAlias<"smt.vmadotu $vd, $vs1, $vs2",
++                (SMT_VMADOTU VRM2:$vd, VR:$vs1, VR:$vs2, 1)>;
++def : InstAlias<"smt.vmadotsu $vd, $vs1, $vs2",
++                (SMT_VMADOTSU VRM2:$vd, VR:$vs1, VR:$vs2, 1)>;
++def : InstAlias<"smt.vmadotus $vd, $vs1, $vs2",
++                (SMT_VMADOTUS VRM2:$vd, VR:$vs1, VR:$vs2, 1)>;
++}
