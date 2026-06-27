@@ -23,7 +23,14 @@ the upstream `xsmtvdot` base.
 | `.word` bridge — stock rustc   | yes | nightly rustc emits the IME words correctly |
 | LLVM MC on rust's pinned LLVM 22.1 | yes | `llvm-mc` from rust's tree: 263/263 byte-exact |
 | rustc `target_features.rs` patch (native `+xsmtvdotii`) | **yes** | built rustc from source against patched LLVM 22.1; `-Ctarget-feature=+xsmtvdotii` accepted and emits correct IME bytes (see below) |
-| End-to-end on K3 hardware (these patches) | yes | a vmadot GEMM assembled by this LLVM port runs on the SpacemiT K3 and matches the scalar reference (CRef == C) |
+| LLVM base `vmadot` on real K3 | **yes** | `llvm-mc`-assembled GEMM runs on the K3, `CRef == C` |
+| rustc base `vmadot` on real K3 | **yes** | `vmadot` emitted by the patched rustc; GEMM runs, `CRef == C` |
+| LLVM IME2 `vpack` on real K3 (aicpu core) | **yes** | runs on an AI core via the SpacemiT handshake; see "Running on the K3" |
+
+LLVM and rustc test suites were also run: `MC/RISCV` lit (xsmt + core + rvv all
+pass), rustc `tidy`, `tests/assembly-llvm` (riscv: 47/0), and the full
+`tests/ui` (21,519 tests — the only change needed was blessing the
+`check-cfg/target_feature` known-values list, patch `0003`).
 
 ### Native Rust verification (built rustc + patched LLVM 22.1)
 
@@ -44,6 +51,54 @@ applied, linked against rust's pinned LLVM 22.1 carrying the MC patch
 | typed base `vmadot{,u,su} …, i4`/`i8`      | **no**         | **yes**         |
 | `vmadot{,u,su}.hp` (IME-II scaled fp16)    | **no**         | **yes**         |
 | `vpack.vv` / `vupack.vv` / `vnpack4.vv`    | **no**         | **yes**         |
+
+## Running on the K3 — and how SpacemiT's runtime uses the IME
+
+The K3 is **heterogeneous**, which determines where IME instructions are legal:
+
+| cores | `marchid`      | IME | VLEN | userspace schedulable |
+| ----- | -------------- | --- | ---- | --------------------- |
+| 0–7   | `0x…58000002`  | IME1 | 256  | yes (`Cpus_allowed_list: 0-7`) |
+| 8–15  | `0x…41000002`  | IME2 | 1024 | **no — reserved "aicpu" cores** |
+
+- **Base `vmadot` (IME1)** is legal on the normal cores (0–7). A GEMM demo whose
+  `vmadot` is assembled by this LLVM port — and a second one whose `vmadot` is
+  emitted by the patched **rustc** — both run there and match the scalar
+  reference (`CRef == C`).
+- **IME2 ops (`vpack`/`vupack`/`vnpack4`/`.hp`)** are **illegal** on cores 0–7
+  and only execute on the reserved aicpu cores (8–15). `taskset` to those cores
+  fails (`Invalid argument`) because a normal process is confined to 0–7.
+
+### How `spacemit-llama.cpp` reaches the aicpu cores
+
+(from `ggml/src/ggml-cpu/spacemit/ime_env.cpp`, `ime.cpp`, `spine_*`)
+
+1. **Detect** — read each core's `marchid`, find the IME-capable ("perfer")
+   cores, build `cpu_mask` (here `0xff00` = cores 8–15).
+2. **Gain access** — a worker thread calls `bind_ai_thread()`, which
+   `write("0")` to **`/proc/set_ai_thread`** — a SpacemiT kernel-driver hook that
+   hands the thread to the aicpu cores. (Verified live: writing `0` flips the
+   thread's `Cpus_allowed_list` from `0-7` to `8-15`.)
+3. **Pin** — `pthread_setaffinity_np` pins it to a specific AI core.
+4. **Memory/scratch** — tightly-coupled memory via `/dev/tcm` and
+   `/dev/tcm_sync_mem` (the `spine_tcm`/`spine_barrier` layer) for operand
+   staging + multicore barriers, plus 1 GB hugepages (`HUGETLB_1G_IOC_ALLOC`)
+   and `/dev/ai_dma` for bulk transfers.
+5. **Run** — `ime.cpp` selects a GEMM kernel by quant type
+   (`ime2::gemm_kernel_i8i4_hp`, `_i8i8`, `_i8i4`, `_i8i2k`, `_i8mxfp4`, …, or
+   `ime1::gemm_kernel_i8i4`); on the bound AI core it emits the `vmadot`/`.hp`/
+   `vpack` instructions — now legal — with the pack ops laying operands into the
+   2D MAC-tile layout (in TCM) and `.hp` doing the scaled fp16 multiply-add.
+
+So it is **not** ordinary threading: a driver handshake (`/proc/set_ai_thread`)
++ affinity + TCM/DMA, then the IME GEMM runs on the dedicated matrix cores. The
+other SpacemiT AI stacks (`spacemit-onnxruntime`, the `oneDNN`/`ncnn` forks) use
+the same `spine`/IME runtime.
+
+Using that exact handshake, a `vpack.vv` assembled by **this LLVM port** runs
+correctly on a K3 AI core (`IME2_AI_OK`, VLEN reported as 1024) — confirming the
+ported IME2 encodings execute on real silicon. The fullest end-to-end check is
+to build `spacemit-llama.cpp` with this toolchain and run `llama-bench`.
 
 ## Two build paths
 
