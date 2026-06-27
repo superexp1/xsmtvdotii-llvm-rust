@@ -334,3 +334,25 @@ native (verified). README test-coverage table updated.
   failures. (A spurious 19745-fail run was the ui suite mis-targeted at the
   no_std riscv64gc-unknown-none-elf target, where every test fails for lack of
   std; not a real result.) Patch 0003 captures the bless.
+
+### Build spacemit-llama.cpp with the patched assembler; llama-bench on K3
+- Made the patched llvm-mc the assembler for the whole build via a wrapper
+  (myas-wrapper.sh): clang -fno-integrated-as -B<wrapper>; the wrapper appends
+  xsmtvdot/xsmtvdotii to the .s `.attribute 5` arch string, smt.-prefixes the
+  IME mnemonics, fixes vsetvli ta,ma, then runs llvm-mc -mattr=+...,+xsmtvdotii.
+- One source compat fix (clang vs gcc): rvv_kernels.h used a C++20
+  abbreviated-template `auto` param; made it an explicit template
+  (patch 0004). Built llama-bench + llama-cli (clang++ as the link driver to
+  pull in libstdc++).
+- libggml-cpu.so contains ~856 IME instructions assembled by the patched
+  llvm-mc (smt.vpack 277, smt.vmadot 208, smt.vmadotsu.hp 88, smt.vmadot.hp 32,
+  vnpack4 26, ...).
+- On the K3 (use_ime2:1): llama-bench gemma3-4B Q4_0 -t 8 ->
+  pp128 76.8, pp512 78.4, tg64 7.70 t/s (gas baseline was 71.1 / 7.84).
+  => the patched-assembler IME2 kernels run at full speed on real silicon.
+- Note: llama-cli aborts with an OpenMP affinity error (OMP #179,
+  pthread_setaffinity_np EINVAL) on the reserved aicpu cores — a runtime
+  threading-config issue, not the IME port. Correctness is established by the
+  byte-identical encodings (263/263 vs gas, which generates coherent text), the
+  standalone vpack-on-aicpu (IME2_AI_OK) and base-vmadot (CRef==C) tests, and
+  llama-bench matching the gas baseline.

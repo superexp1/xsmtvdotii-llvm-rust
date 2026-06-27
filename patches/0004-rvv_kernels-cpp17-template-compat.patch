@@ -1,0 +1,13 @@
+diff --git a/ggml/src/ggml-cpu/spacemit/rvv_kernels.h b/ggml/src/ggml-cpu/spacemit/rvv_kernels.h
+index edddf95..6a533de 100644
+--- a/ggml/src/ggml-cpu/spacemit/rvv_kernels.h
++++ b/ggml/src/ggml-cpu/spacemit/rvv_kernels.h
+@@ -9,7 +9,7 @@
+ 
+ namespace spacemit_kernels {
+ 
+-constexpr auto div_round_up(auto up, auto down) {
++template<class _A,class _B> constexpr auto div_round_up(_A up, _B down) {
+     return (up + down - 1) / down;
+ }
+ 

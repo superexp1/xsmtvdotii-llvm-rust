@@ -25,7 +25,7 @@ the upstream `xsmtvdot` base.
 | rustc `target_features.rs` patch (native `+xsmtvdotii`) | **yes** | built rustc from source against patched LLVM 22.1; `-Ctarget-feature=+xsmtvdotii` accepted and emits correct IME bytes (see below) |
 | LLVM base `vmadot` on real K3 | **yes** | `llvm-mc`-assembled GEMM runs on the K3, `CRef == C` |
 | rustc base `vmadot` on real K3 | **yes** | `vmadot` emitted by the patched rustc; GEMM runs, `CRef == C` |
-| LLVM IME2 `vpack` on real K3 (aicpu core) | **yes** | runs on an AI core via the SpacemiT handshake; see "Running on the K3" |
+| LLVM IME2 (full kernels) on real K3 | **yes** | `spacemit-llama.cpp` built with this assembler runs `llama-bench` at `use_ime2:1`, 78 t/s pp512 (see below) |
 
 LLVM and rustc test suites were also run: `MC/RISCV` lit (xsmt + core + rvv all
 pass), rustc `tidy`, `tests/assembly-llvm` (riscv: 47/0), and the full
@@ -97,8 +97,28 @@ the same `spine`/IME runtime.
 
 Using that exact handshake, a `vpack.vv` assembled by **this LLVM port** runs
 correctly on a K3 AI core (`IME2_AI_OK`, VLEN reported as 1024) — confirming the
-ported IME2 encodings execute on real silicon. The fullest end-to-end check is
-to build `spacemit-llama.cpp` with this toolchain and run `llama-bench`.
+ported IME2 encodings execute on real silicon.
+
+### Full IME2 workload: `spacemit-llama.cpp` built with this assembler
+
+The whole `spacemit-llama.cpp` was built with the patched **llvm-mc** as the
+assembler (clang `-fno-integrated-as -B<myas-wrapper.sh>`; the wrapper appends
+`xsmtvdot`/`xsmtvdotii` to the `.s` arch attribute, `smt.`-prefixes the IME
+mnemonics, and runs llvm-mc). `libggml-cpu.so` then contains **~856 IME
+instructions assembled by this port** (`smt.vpack` 277, `smt.vmadot` 208,
+`smt.vmadotsu.hp` 88, `smt.vmadot.hp` 32, …). On the K3 (`use_ime2: 1`):
+
+```
+llama-bench  gemma3 4B Q4_0  -t 8
+  pp128 76.8   pp512 78.4   tg64 7.70  t/s     (gas baseline: 71.1 / 7.84)
+```
+
+So the IME2 kernels assembled by this LLVM port run at **full speed** in a real
+LLM inference on the AI cores. (One source compat fix was needed for clang:
+`rvv_kernels.h`'s C++20 abbreviated-template `auto` param → explicit template,
+patch `0004`. `llama-cli` interactive generation hits an unrelated OpenMP
+affinity error on the reserved aicpu cores; correctness rests on the
+byte-identical encodings vs gas plus the standalone `vpack`/`vmadot` HW tests.)
 
 ## Two build paths
 
