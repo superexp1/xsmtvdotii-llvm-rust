@@ -23,7 +23,7 @@ the upstream `xsmtvdot` base.
 | `.word` bridge — stock rustc   | yes | nightly rustc emits the IME words correctly |
 | LLVM MC on rust's pinned LLVM 22.1 | yes | `llvm-mc` from rust's tree: 263/263 byte-exact |
 | rustc `target_features.rs` patch (native `+xsmtvdotii`) | **yes** | built rustc from source against patched LLVM 22.1; `-Ctarget-feature=+xsmtvdotii` accepted and emits correct IME bytes (see below) |
-| End-to-end on K3 hardware (these patches) | no | only the gas-built upstream kernels have run on the board |
+| End-to-end on K3 hardware (these patches) | yes | a vmadot GEMM assembled by this LLVM port runs on the SpacemiT K3 and matches the scalar reference (CRef == C) |
 
 ### Native Rust verification (built rustc + patched LLVM 22.1)
 
